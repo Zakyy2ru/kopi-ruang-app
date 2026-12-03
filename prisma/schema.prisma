@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Category {
+  SIGNATURE_COFFEE
+  NON_COFFEE
+  MAIN_COURSE
+  PASTRY
+}
+
+enum OrderType {
+  DINE_IN
+  TAKEAWAY
+}
+
+enum OrderSource {
+  QR_SELF_ORDER
+  POS_CASHIER
+}
+
+enum OrderStatus {
+  NEW
+  PREPARING
+  READY
+  SERVED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  QRIS
+  CASHIER_CASH
+  CASHIER_CARD
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  REFUNDED
+}
+
+enum TableStatus {
+  AVAILABLE
+  OCCUPIED
+  WAITING_PAYMENT
+}
+
+model Table {
+  id        Int         @id @default(autoincrement())
+  number    String      @unique // Contoh: "01", "02", "04"
+  label     String      // Contoh: "Table 04"
+  qrToken   String      @unique // Token unik untuk URL QR (/menu?table=04&token=...)
+  status    TableStatus @default(AVAILABLE)
+  orders    Order[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+}
+
+model Menu {
+  id           Int         @id @default(autoincrement())
+  name         String      // Contoh: "Kopi Susu Ruang"
+  description  String?     @db.Text
+  price        Int         // Simpan dalam satuan Rupiah bulat, misal: 28000
+  category     Category
+  imageUrl     String?
+  stock        Int         @default(20)
+  isAvailable  Boolean     @default(true)
+  isBestseller Boolean     @default(false)
+  hasModifiers Boolean     @default(true) // True untuk minuman (opsi gula & es)
+  hasHotOption Boolean     @default(false) // True jika minuman bisa disajikan Hot
+  orderItems   OrderItem[]
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+}
+
+model Shift {
+  id           Int       @id @default(autoincrement())
+  cashierName  String    // Contoh: "Aulia"
+  startingCash Int       @default(0)
+  endingCash   Int?
+  isOpen       Boolean   @default(true)
+  openedAt     DateTime  @default(now())
+  closedAt     DateTime?
+  orders       Order[]
+}
+
+model Order {
+  id            Int           @id @default(autoincrement())
+  orderCode     String        @unique // Contoh: "#QR-024" atau "#POS-025"
+  customerName  String        // Contoh: "Nadia"
+  orderType     OrderType     @default(DINE_IN)
+  orderSource   OrderSource   @default(QR_SELF_ORDER)
+  status        OrderStatus   @default(NEW)
+  paymentMethod PaymentMethod @default(CASHIER_CASH)
+  paymentStatus PaymentStatus @default(UNPAID)
+  subtotal      Int           // Contoh: 84000
+  taxAmount     Int           // PB1 10%, contoh: 8400
+  totalAmount   Int           // Contoh: 92400
+  notes         String?       @db.Text
+
+  tableId       Int?
+  table         Table?        @relation(fields: [tableId], references: [id])
+
+  shiftId       Int?
+  shift         Shift?        @relation(fields: [shiftId], references: [id])
+
+  items         OrderItem[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+}
+
+model OrderItem {
+  id         Int      @id @default(autoincrement())
+  orderId    Int
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  menuId     Int
+  menu       Menu     @relation(fields: [menuId], references: [id])
+
+  quantity   Int
+  unitPrice  Int      // Harga satuan saat transaksi terjadi
+  subtotal   Int      // quantity * unitPrice
+  sugarLevel String?  // "Normal Sugar" | "Less Sugar" | "No Sugar"
+  iceLevel   String?  // "Normal Ice" | "Less Ice" | "No Ice"
+  itemNote   String?  // Catatan khusus per item
+
+  createdAt  DateTime @default(now())
+}

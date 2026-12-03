@@ -1,0 +1,27 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: kopi_ruang_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: kopi_ruang_db
+    ports:
+      - "3307:3306" # Menggunakan port 3307 di host agar tidak bentrok jika port 3306 lokal terpakai
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: kopi_ruang_phpmyadmin
+    restart: unless-stopped
+    depends_on:
+      - mysql
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+    ports:
+      - "8081:80" # Bisa dibuka di browser lewat http://localhost:8081
+
+volumes:
+  mysql_data:
