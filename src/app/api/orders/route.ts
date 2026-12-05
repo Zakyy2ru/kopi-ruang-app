@@ -53,11 +53,25 @@ export async function POST(request: Request) {
     const taxAmount = calculateTax(subtotal, 0.1);
     const totalAmount = subtotal + taxAmount;
 
-    const menuIds = items.map((item: any) => Number(item.menuId));
+    // Agregasi total quantity per menuId (antisipasi 1 menu dipesan dalam beberapa baris berbeda modifier/catatan)
+    const qtyByMenuId = new Map<number, number>();
+    for (const item of items) {
+      const mId = Number(item.menuId);
+      const q = Number(item.quantity);
+      if (q <= 0) {
+        return NextResponse.json({ error: 'Jumlah item tidak valid' }, { status: 400 });
+      }
+      qtyByMenuId.set(mId, (qtyByMenuId.get(mId) || 0) + q);
+    }
 
-    // Jalankan query pembacaan awal secara paralel untuk menghemat waktu koneksi cloud
-    const [orderCount, tableRecord, activeShift, menuRecords] = await Promise.all([
-      prisma.order.count(),
+    const menuIds = Array.from(qtyByMenuId.keys());
+
+    // Jalankan query pembacaan awal secara paralel
+    const [lastOrder, tableRecord, activeShift, menuRecords] = await Promise.all([
+      prisma.order.findFirst({
+        orderBy: { id: 'desc' },
+        select: { id: true },
+      }),
       tableNumber
         ? prisma.table.findUnique({
             where: { number: String(tableNumber).padStart(2, '0') },
@@ -72,46 +86,57 @@ export async function POST(request: Request) {
 
     const menuMap = new Map(menuRecords.map((m) => [m.id, m]));
 
-    // Validasi ketersediaan stok sebelum membuka transaksi
-    for (const item of items) {
-      const menuId = Number(item.menuId);
-      const qty = Number(item.quantity);
+    // Validasi ketersediaan stok total per menu sebelum membuka transaksi
+    for (const [menuId, totalQty] of qtyByMenuId.entries()) {
       const currentMenu = menuMap.get(menuId);
 
-      if (!currentMenu || !currentMenu.isAvailable || currentMenu.stock < qty) {
+      if (!currentMenu || !currentMenu.isAvailable || currentMenu.stock < totalQty) {
         return NextResponse.json(
           {
             error: `Stok tidak mencukupi untuk ${currentMenu?.name || 'Menu'} (sisa ${
               currentMenu?.stock ?? 0
-            })`,
+            }, diminta ${totalQty})`,
           },
           { status: 400 }
         );
       }
     }
 
-    const orderCode = generateOrderCode(orderSource, orderCount + 1);
+    const nextSequence = (lastOrder?.id ?? 0) + 1;
+    const orderCode = generateOrderCode(orderSource, nextSequence);
 
-    // Jalankan transaksi tulis dengan timeout lebih longgar untuk koneksi cloud
+    // Jalankan transaksi tulis secara atomik
     const createdOrder = await prisma.$transaction(
       async (tx) => {
-        // 1. Update stok seluruh item secara paralel
-        await Promise.all(
-          items.map((item: any) => {
-            const menuId = Number(item.menuId);
-            const qty = Number(item.quantity);
-            const currentMenu = menuMap.get(menuId)!;
-            const remainingStock = currentMenu.stock - qty;
+        // 1. Potong stok secara atomik per menuId dengan syarat stock >= totalQty
+        for (const [menuId, totalQty] of qtyByMenuId.entries()) {
+          const currentMenu = menuMap.get(menuId)!;
 
-            return tx.menu.update({
+          const updated = await tx.menu.updateMany({
+            where: {
+              id: menuId,
+              isAvailable: true,
+              stock: { gte: totalQty },
+            },
+            data: {
+              stock: { decrement: totalQty },
+            },
+          });
+
+          if (updated.count === 0) {
+            throw new Error(
+              `STOCK_INSUFFICIENT:${currentMenu.name}:${currentMenu.stock}`
+            );
+          }
+
+          // Jika stok tepat habis (0), nonaktifkan isAvailable
+          if (currentMenu.stock - totalQty <= 0) {
+            await tx.menu.update({
               where: { id: menuId },
-              data: {
-                stock: remainingStock,
-                ...(remainingStock <= 0 ? { isAvailable: false } : {}),
-              },
+              data: { stock: 0, isAvailable: false },
             });
-          })
-        );
+          }
+        }
 
         // 2. Buat record pesanan beserta item-nya
         const order = await tx.order.create({
@@ -168,6 +193,15 @@ export async function POST(request: Request) {
     return NextResponse.json(createdOrder, { status: 201 });
   } catch (error: any) {
     console.error('POST /api/orders error:', error);
+
+    if (typeof error?.message === 'string' && error.message.startsWith('STOCK_INSUFFICIENT:')) {
+      const [, menuName, sisa] = error.message.split(':');
+      return NextResponse.json(
+        { error: `Stok ${menuName} baru saja habis atau tidak mencukupi (sisa ${sisa}).` },
+        { status: 400 }
+      );
+    }
+
     return NextResponse.json({ error: 'Gagal membuat pesanan' }, { status: 500 });
   }
 }

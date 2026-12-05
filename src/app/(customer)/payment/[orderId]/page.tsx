@@ -15,26 +15,45 @@ export default function QrisPaymentPage({
   const router = useRouter();
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     fetch(`/api/orders/${orderId}`)
-      .then((res) => res.json())
-      .then((data) => setOrder(data));
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Order tidak ditemukan');
+        setOrder(data);
+      })
+      .catch((err) => setErrorMsg(err.message));
   }, [orderId]);
 
   const handleSimulatePaid = async () => {
     setConfirming(true);
+    setErrorMsg('');
     try {
-      await fetch(`/api/orders/${orderId}`, {
+      const res = await fetch(`/api/orders/${orderId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paymentStatus: 'PAID', paymentMethod: 'QRIS' }),
       });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memverifikasi pembayaran');
+
       router.push(`/order-status/${orderId}`);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Gagal memproses pembayaran QRIS.');
     } finally {
       setConfirming(false);
     }
   };
+
+  if (errorMsg && !order) {
+    return (
+      <div className="p-6 text-center text-xs text-red-600">
+        {errorMsg}
+      </div>
+    );
+  }
 
   if (!order) {
     return (
@@ -60,7 +79,7 @@ export default function QrisPaymentPage({
         <div>
           <p className="text-lg font-extrabold tracking-tight text-[#1E1E1E]">QRIS</p>
           <p className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
-            KOPI & RUANG
+            KOPI &amp; RUANG
           </p>
         </div>
 
@@ -90,11 +109,15 @@ export default function QrisPaymentPage({
           </p>
         </div>
 
+        {errorMsg && (
+          <p className="text-xs text-red-600 bg-red-50 p-3 rounded-xl">{errorMsg}</p>
+        )}
+
         <button
           type="button"
           disabled={confirming}
           onClick={handleSimulatePaid}
-          className="w-full bg-[#2D5A4C] hover:bg-[#23473C] text-white font-semibold text-sm py-3.5 rounded-2xl shadow-sm transition-colors"
+          className="w-full bg-[#2D5A4C] hover:bg-[#23473C] disabled:opacity-60 text-white font-semibold text-sm py-3.5 rounded-2xl shadow-sm transition-colors"
         >
           {confirming ? 'Verifying payment...' : 'Simulate payment received'}
         </button>
